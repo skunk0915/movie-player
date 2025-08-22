@@ -7,6 +7,8 @@ final class PlayerViewController: NSViewController {
     private let playerView = AVPlayerView()
 
     private var timeObserverToken: Any?
+    private var endObserver: NSObjectProtocol?
+    private var boundaryObserver: Any?
     private var repeatStart: CMTime?
     private var repeatEnd: CMTime?
 
@@ -18,10 +20,18 @@ final class PlayerViewController: NSViewController {
 
     private enum PlaybackDirection { case forward, backward }
     private var playbackDirection: PlaybackDirection = .forward
-    private var isPingPongEnabled: Bool = true
+    private var isRepeatEnabled: Bool = false
+    private var isPingPongEnabled: Bool = false
+    private var rotationQuarterTurns: Int = 0
+
+    private var controlsContainer: NSView?
+    private var trackingArea: NSTrackingArea?
+    private var repeatButton: NSButton?
+    private var reverseButton: NSButton?
 
     override func loadView() {
-        view = NSView()
+        let dropView = FileDropView()
+        view = dropView
         view.wantsLayer = true
         view.layer?.backgroundColor = NSColor.black.cgColor
 
@@ -32,6 +42,11 @@ final class PlayerViewController: NSViewController {
         playerView.showsSharingServiceButton = false
         playerView.translatesAutoresizingMaskIntoConstraints = false
 
+        // Wire file-drop callback to open URL
+        dropView.onOpenURL = { [weak self] url in
+            self?.open(url: url)
+        }
+
         view.addSubview(playerView)
         NSLayoutConstraint.activate([
             playerView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -39,6 +54,12 @@ final class PlayerViewController: NSViewController {
             playerView.topAnchor.constraint(equalTo: view.topAnchor),
             playerView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
+
+        // Add custom overlay controls into content overlay view
+        setupOverlayControls()
+
+        // Track mouse hover to show/hide overlay controls
+        addTrackingArea()
 
         // Handle key events globally within the app window
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
@@ -57,6 +78,10 @@ final class PlayerViewController: NSViewController {
         if let token = timeObserverToken {
             player.removeTimeObserver(token)
         }
+        if let endObserver {
+            NotificationCenter.default.removeObserver(endObserver)
+        }
+        if let boundaryObserver { player.removeTimeObserver(boundaryObserver) }
     }
 
     func promptOpenFile() {
@@ -73,7 +98,7 @@ final class PlayerViewController: NSViewController {
         }
     }
 
-    private func open(url: URL) {
+    func open(url: URL) {
         let item = AVPlayerItem(url: url)
         item.audioTimePitchAlgorithm = .spectral // preserve pitch when rate changes across a wider range
         player.replaceCurrentItem(with: item)
@@ -83,6 +108,19 @@ final class PlayerViewController: NSViewController {
 
         // Resize window to video's natural size
         resizeWindowToVideo(for: item.asset)
+
+        // Reset rotation when opening new media
+        rotationQuarterTurns = 0
+        applyRotationTransform()
+
+        // Observe end-of-item to enforce looping at boundaries
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
+            self?.handleItemDidReachEnd()
+        }
+
+        // Install boundary observers for AB or whole repeat
+        installBoundaryObserversForCurrentLoopRange()
     }
 
     private func setRateIndex(_ index: Int) {
@@ -98,12 +136,16 @@ final class PlayerViewController: NSViewController {
     }
 
     private func currentLoopRange() -> (start: CMTime, end: CMTime)? {
+        // If A and B are set, always use them regardless of toggles
         if let a = repeatStart, let b = repeatEnd, b > a {
             return (a, b)
         }
+        // Otherwise, only loop when Repeat or Reverse is enabled
+        guard isRepeatEnabled || isPingPongEnabled else { return nil }
         guard let item = player.currentItem else { return nil }
         let duration = item.duration
         guard duration.isNumeric && duration.seconds.isFinite else { return nil }
+        // No A/B set: loop the whole video
         return (CMTime.zero, duration)
     }
 
@@ -134,8 +176,8 @@ final class PlayerViewController: NSViewController {
                 }
             }
         } else {
-            // Normal AB repeat (forward only)
-            if current >= b {
+            // Forward-only loop (applies to A–B if set, otherwise whole video when Repeat ON)
+            if current >= CMTimeSubtract(b, epsilon) {
                 let target = CMTimeAdd(a, epsilon)
                 player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
                 if player.rate <= 0 {
@@ -146,9 +188,60 @@ final class PlayerViewController: NSViewController {
         }
     }
 
+    private func handleItemDidReachEnd() {
+        guard let range = currentLoopRange() else { return }
+        let a = range.start
+        let b = range.end
+        let epsilon = CMTime(seconds: 0.02, preferredTimescale: 600)
+
+        if isPingPongEnabled {
+            playbackDirection = .backward
+            let target = CMTimeSubtract(b, epsilon)
+            player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+                guard let self else { return }
+                let base = self.allowedRates[self.currentRateIndex]
+                self.player.rate = -abs(base)
+            }
+        } else {
+            let target = CMTimeAdd(a, epsilon)
+            player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+                guard let self else { return }
+                self.playbackDirection = .forward
+                let base = self.allowedRates[self.currentRateIndex]
+                self.player.rate = abs(base)
+            }
+        }
+    }
+
     private func handleKey(event: NSEvent) -> Bool {
+        // Ctrl+Q to quit
+        if event.modifierFlags.contains(.control),
+           let chars = event.charactersIgnoringModifiers?.lowercased(), chars == "q" {
+            NSApp.terminate(nil)
+            return true
+        }
+
+        // Cmd+Q to quit (in case there's no menu handling)
+        if event.modifierFlags.contains(.command),
+           let chars = event.charactersIgnoringModifiers?.lowercased(), chars == "q" {
+            NSApp.terminate(nil)
+            return true
+        }
+
+        // Arrow key seeking
+        switch event.keyCode {
+        case 123: // left
+            seek(by: event.modifierFlags.contains(.shift) ? -30 : -5)
+            return true
+        case 124: // right
+            seek(by: event.modifierFlags.contains(.shift) ? 30 : 5)
+            return true
+        default:
+            break
+        }
+
         // Allow Option/Shift so JIS keyboards can input '[' and ']' (Option+8/9)
-        if event.modifierFlags.contains(.command) || event.modifierFlags.contains(.control) {
+        if event.modifierFlags.contains(.command) {
             return false
         }
         guard let chars = event.characters, let first = chars.first else { return false }
@@ -167,6 +260,12 @@ final class PlayerViewController: NSViewController {
             } else {
                 setRateIndex(4) // fallback to index for 1.0x
             }
+            return true
+        case "r":
+            rotate90()
+            return true
+        case "f":
+            view.window?.toggleFullScreen(nil)
             return true
         case "[":
             setRepeatStart()
@@ -187,6 +286,7 @@ final class PlayerViewController: NSViewController {
         repeatStart = now
         if let b = repeatEnd, b <= now { repeatEnd = nil }
         showHUD(text: "A: " + timeString(from: now))
+        installBoundaryObserversForCurrentLoopRange()
     }
 
     private func setRepeatEnd() {
@@ -203,12 +303,80 @@ final class PlayerViewController: NSViewController {
         }
         repeatEnd = now
         showHUD(text: "B: " + timeString(from: now))
+        installBoundaryObserversForCurrentLoopRange()
     }
 
     private func clearRepeat() {
         repeatStart = nil
         repeatEnd = nil
         showHUD(text: "AB cleared")
+        installBoundaryObserversForCurrentLoopRange()
+    }
+
+    func stopPlaybackAndClear() {
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+    }
+
+    private func seek(by deltaSeconds: Double) {
+        guard let item = player.currentItem else { return }
+        let current = item.currentTime()
+        let target = CMTime(seconds: max(0, current.seconds + deltaSeconds), preferredTimescale: 600)
+        player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    private func rotate90() {
+        rotationQuarterTurns = (rotationQuarterTurns + 1) % 4
+        applyRotationTransform()
+        showHUD(text: "Rotate \(rotationQuarterTurns * 90)°")
+    }
+
+    private func applyRotationTransform() {
+        guard let item = player.currentItem,
+              let track = item.asset.tracks(withMediaType: .video).first else {
+            // No item yet; nothing to rotate
+            player.currentItem?.videoComposition = nil
+            return
+        }
+
+        // Compute displayed size after the asset's preferredTransform
+        let natural = track.naturalSize
+        let displayed = natural.applying(track.preferredTransform)
+        let w = abs(displayed.width)
+        let h = abs(displayed.height)
+
+        let composition = AVMutableVideoComposition()
+        composition.frameDuration = CMTime(value: 1, timescale: 30)
+
+        let instruction = AVMutableVideoCompositionInstruction()
+        instruction.timeRange = CMTimeRange(start: .zero, duration: item.asset.duration)
+
+        let layerInstruction = AVMutableVideoCompositionLayerInstruction(assetTrack: track)
+
+        var transform = track.preferredTransform
+        switch rotationQuarterTurns {
+        case 1: // 90°
+            transform = transform.translatedBy(x: h, y: 0).rotated(by: .pi / 2)
+            composition.renderSize = CGSize(width: h, height: w)
+        case 2: // 180°
+            transform = transform.translatedBy(x: w, y: h).rotated(by: .pi)
+            composition.renderSize = CGSize(width: w, height: h)
+        case 3: // 270°
+            transform = transform.translatedBy(x: 0, y: w).rotated(by: 3 * .pi / 2)
+            composition.renderSize = CGSize(width: h, height: w)
+        default:
+            composition.renderSize = CGSize(width: w, height: h)
+        }
+
+        layerInstruction.setTransform(transform, at: .zero)
+        instruction.layerInstructions = [layerInstruction]
+        composition.instructions = [instruction]
+
+        if rotationQuarterTurns == 0 {
+            item.videoComposition = nil
+        } else {
+            item.videoComposition = composition
+        }
     }
 
     private func resizeWindowToVideo(for asset: AVAsset) {
@@ -280,6 +448,176 @@ final class PlayerViewController: NSViewController {
         let work = DispatchWorkItem { [weak self] in self?.hudLabel?.isHidden = true }
         hudHideWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: work)
+    }
+
+    // MARK: - Overlay controls
+    private func setupOverlayControls() {
+        guard let overlay = playerView.contentOverlayView else { return }
+
+        let container = NSView()
+        container.translatesAutoresizingMaskIntoConstraints = false
+        container.wantsLayer = true
+        container.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.25).cgColor
+        container.layer?.cornerRadius = 8
+        container.alphaValue = 0.0
+        overlay.addSubview(container)
+
+        NSLayoutConstraint.activate([
+            container.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
+            container.bottomAnchor.constraint(equalTo: overlay.bottomAnchor, constant: -16)
+        ])
+
+        let stack = NSStackView()
+        stack.orientation = .horizontal
+        stack.spacing = 8
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 8),
+            stack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -8),
+            stack.topAnchor.constraint(equalTo: container.topAnchor, constant: 6),
+            stack.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -6)
+        ])
+
+        func makeMomentary(title: String, action: Selector) -> NSButton {
+            let b = NSButton(title: title, target: self, action: action)
+            b.bezelStyle = .rounded
+            b.setButtonType(.momentaryPushIn)
+            b.translatesAutoresizingMaskIntoConstraints = false
+            return b
+        }
+
+        func makeToggle(title: String, action: Selector) -> NSButton {
+            let b = NSButton(title: title, target: self, action: action)
+            b.bezelStyle = .rounded
+            b.setButtonType(.pushOnPushOff)
+            b.translatesAutoresizingMaskIntoConstraints = false
+            return b
+        }
+
+        let aBtn = makeMomentary(title: "A", action: #selector(didTapA))
+        aBtn.toolTip = "Set A"
+        let bBtn = makeMomentary(title: "B", action: #selector(didTapB))
+        bBtn.toolTip = "Set B"
+        let clrBtn = makeMomentary(title: "AB Off", action: #selector(didTapClearAB))
+        clrBtn.toolTip = "Clear A-B"
+        let rptBtn = makeToggle(title: "Repeat OFF", action: #selector(didToggleRepeat))
+        rptBtn.toolTip = "Toggle repeat"
+        let revBtn = makeToggle(title: "Reverse OFF", action: #selector(didToggleReverse))
+        revBtn.toolTip = "Toggle ping-pong (reverse at edges)"
+
+        [aBtn, bBtn, clrBtn, rptBtn, revBtn].forEach { stack.addArrangedSubview($0) }
+
+        controlsContainer = container
+        repeatButton = rptBtn
+        reverseButton = revBtn
+    }
+
+    private func addTrackingArea() {
+        trackingArea.map { view.removeTrackingArea($0) }
+        let options: NSTrackingArea.Options = [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect]
+        let area = NSTrackingArea(rect: .zero, options: options, owner: self, userInfo: nil)
+        view.addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.15
+            controlsContainer?.animator().alphaValue = 1.0
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.25
+            controlsContainer?.animator().alphaValue = 0.0
+        }
+    }
+
+    @objc private func didTapA() { setRepeatStart() }
+    @objc private func didTapB() { setRepeatEnd() }
+    @objc private func didTapClearAB() { clearRepeat() }
+    @objc private func didToggleRepeat(_ sender: NSButton) {
+        isRepeatEnabled.toggle()
+        updateRepeatReverseButtons()
+        showHUD(text: isRepeatEnabled ? "Repeat ON" : "Repeat OFF")
+        installBoundaryObserversForCurrentLoopRange()
+    }
+    @objc private func didToggleReverse(_ sender: NSButton) {
+        isPingPongEnabled.toggle()
+        updateRepeatReverseButtons()
+        showHUD(text: isPingPongEnabled ? "Reverse ON" : "Reverse OFF")
+        installBoundaryObserversForCurrentLoopRange()
+    }
+
+    private func updateRepeatReverseButtons() {
+        repeatButton?.state = isRepeatEnabled ? .on : .off
+        reverseButton?.state = isPingPongEnabled ? .on : .off
+        repeatButton?.title = isRepeatEnabled ? "Repeat ON" : "Repeat OFF"
+        reverseButton?.title = isPingPongEnabled ? "Reverse ON" : "Reverse OFF"
+    }
+
+    private func installBoundaryObserversForCurrentLoopRange() {
+        if let boundaryObserver { player.removeTimeObserver(boundaryObserver) }
+        guard let range = currentLoopRange() else { boundaryObserver = nil; return }
+        let epsilon = CMTime(seconds: 0.02, preferredTimescale: 600)
+        var times: [NSValue] = []
+        if isPingPongEnabled {
+            times = [NSValue(time: CMTimeAdd(range.start, epsilon)), NSValue(time: CMTimeSubtract(range.end, epsilon))]
+        } else {
+            times = [NSValue(time: CMTimeSubtract(range.end, epsilon))]
+        }
+        boundaryObserver = player.addBoundaryTimeObserver(forTimes: times, queue: .main) { [weak self] in
+            guard let self else { return }
+            let current = self.player.currentTime()
+            self.handleLooping(at: current)
+        }
+    }
+}
+
+// MARK: - File drop view
+final class FileDropView: NSView {
+    var onOpenURL: ((URL) -> Void)?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        registerForDraggedTypes([.fileURL])
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        registerForDraggedTypes([.fileURL])
+    }
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        return canReadFileURL(from: sender) ? .copy : []
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        guard let url = readFirstFileURL(from: sender) else { return false }
+        onOpenURL?(url)
+        return true
+    }
+
+    private func canReadFileURL(from draggingInfo: NSDraggingInfo) -> Bool {
+        return readFirstFileURL(from: draggingInfo) != nil
+    }
+
+    private func readFirstFileURL(from draggingInfo: NSDraggingInfo) -> URL? {
+        let pasteboard = draggingInfo.draggingPasteboard
+        if let items = pasteboard.pasteboardItems {
+            for item in items {
+                if let str = item.string(forType: .fileURL), let url = URL(string: str) {
+                    return url
+                }
+            }
+        }
+        if let urls = draggingInfo.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: nil) as? [URL], let first = urls.first {
+            return first
+        }
+        return nil
     }
 }
 
