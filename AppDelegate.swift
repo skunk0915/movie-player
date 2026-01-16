@@ -2,9 +2,41 @@ import Cocoa
 import AVKit
 import AVFoundation
 
-class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
-    private var window: NSWindow!
-    private var playerViewController: PlayerViewController!
+class MovieWindowController: NSWindowController, NSWindowDelegate {
+    convenience init(url: URL? = nil) {
+        let playerViewController = PlayerViewController()
+        
+        let windowStyle: NSWindow.StyleMask = [.titled, .closable, .resizable, .miniaturizable]
+        let windowRect = NSRect(x: 0, y: 0, width: 1000, height: 600)
+        let win = NSWindow(contentRect: windowRect, styleMask: windowStyle, backing: .buffered, defer: false)
+        win.isOpaque = false
+        win.backgroundColor = NSColor.black
+        win.setContentSize(NSSize(width: 1000, height: 600))
+        win.center()
+        win.title = "Movie Player"
+        win.contentViewController = playerViewController
+        
+        self.init(window: win)
+        win.delegate = self
+        
+        if let url = url {
+            playerViewController.open(url: url)
+            win.isOpaque = false
+            win.backgroundColor = NSColor.black.withAlphaComponent(0.0)
+        }
+        
+        win.makeKeyAndOrderFront(nil)
+    }
+    
+    // Stop audio when window closes
+    func windowWillClose(_ notification: Notification) {
+        (contentViewController as? PlayerViewController)?.stopPlaybackAndClear()
+        // Determine if this was the last window is handled by AppDelegate methods or automatic termination
+    }
+}
+
+class AppDelegate: NSObject, NSApplicationDelegate {
+    private var windowControllers: Set<MovieWindowController> = []
     private var pendingOpenURLs: [URL] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -19,44 +51,39 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 NSApp.applicationIconImage = image
             }
         }
-        playerViewController = PlayerViewController()
+        
+        // Ensure "File > New" menu works if not present by default
+        setupMenu()
 
-        let windowStyle: NSWindow.StyleMask = [.titled, .closable, .resizable, .miniaturizable]
-        let windowRect = NSRect(x: 0, y: 0, width: 1000, height: 600)
-        window = NSWindow(contentRect: windowRect, styleMask: windowStyle, backing: .buffered, defer: false)
-        window.delegate = self
-        window.isOpaque = false
-        window.backgroundColor = NSColor.black // opaque while no video
-        window.setContentSize(NSSize(width: 1000, height: 600))
-        window.center()
-        window.title = "Movie Player"
-        window.contentViewController = playerViewController
-        window.makeKeyAndOrderFront(nil)
-
-        NSApp.activate(ignoringOtherApps: true)
-
-        // If app was launched by opening a file, play it
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            if let first = self.pendingOpenURLs.first {
-                self.pendingOpenURLs.removeAll()
-                self.playerViewController.open(url: first)
-                // After opening, allow transparent background so overlays don't hide video
-                self.window.isOpaque = false
-                self.window.backgroundColor = NSColor.black.withAlphaComponent(0.0)
-            }
+        // Open initial window if no files pending
+        if pendingOpenURLs.isEmpty {
+            createNewWindow()
+        } else {
+            // If app was launched by opening files, process them
+            processPendingURLs()
         }
     }
 
     // Invoked when user opens files via Finder, Dock, or "Open With"
     func application(_ application: NSApplication, open urls: [URL]) {
-        if playerViewController != nil, let first = urls.first {
-            playerViewController.open(url: first)
-        } else {
+        if !didFinishLaunch {
             pendingOpenURLs.append(contentsOf: urls)
+        } else {
+            for url in urls {
+                createNewWindow(with: url)
+            }
         }
     }
-
+    
+    private var didFinishLaunch = false
+    private func processPendingURLs() {
+        for url in pendingOpenURLs {
+            createNewWindow(with: url)
+        }
+        pendingOpenURLs.removeAll()
+        didFinishLaunch = true
+    }
+    
     // Older variants for completeness
     func application(_ sender: NSApplication, openFile filename: String) -> Bool {
         let url = URL(fileURLWithPath: filename)
@@ -71,17 +98,74 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        window.makeKeyAndOrderFront(nil)
+        if !flag {
+            createNewWindow()
+        }
         return true
     }
 
-    // Stop audio when window closes
-    func windowWillClose(_ notification: Notification) {
-        playerViewController.stopPlaybackAndClear()
-    }
-
-    // Quit app when the last window is closed (red button)
+    // Quit app when the last window is closed? User asked for "multiple window support", usually this implies standard macOS behavior:
+    // keep running if no windows? Or quit if last closed?
+    // Let's stick to standard modern app behavior: keep running? Or simpler: quit if last closed.
+    // The previous code had "applicationShouldTerminateAfterLastWindowClosed -> true".
+    // I will keep it true for now as it's a simple player.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         return true
+    }
+    
+    @discardableResult
+    func createNewWindow(with url: URL? = nil) -> MovieWindowController {
+        let wc = MovieWindowController(url: url)
+        windowControllers.insert(wc)
+        
+        // Observe close to remove from set
+        NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: wc.window, queue: .main) { [weak self, weak wc] _ in
+            guard let self, let wc else { return }
+            self.windowControllers.remove(wc)
+        }
+        return wc
+    }
+    
+    @objc func newDocument(_ sender: Any?) {
+        createNewWindow()
+    }
+    
+    private func setupMenu() {
+        let menubar = NSMenu()
+        NSApp.mainMenu = menubar
+        
+        // App Menu
+        let appMenuItem = NSMenuItem()
+        menubar.addItem(appMenuItem)
+        let appMenu = NSMenu()
+        appMenuItem.submenu = appMenu
+        appMenu.addItem(withTitle: "About Movie Player", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(NSMenuItem.separator())
+        appMenu.addItem(withTitle: "Quit Movie Player", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        
+        // File Menu
+        let fileMenuItem = NSMenuItem()
+        menubar.addItem(fileMenuItem)
+        let fileMenu = NSMenu(title: "File")
+        fileMenuItem.submenu = fileMenu
+        fileMenu.addItem(withTitle: "New Window", action: #selector(newDocument(_:)), keyEquivalent: "n")
+        fileMenu.addItem(withTitle: "Open…", action: #selector(openDocument(_:)), keyEquivalent: "o")
+        fileMenu.addItem(NSMenuItem.separator())
+        fileMenu.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+    }
+    
+    @objc func openDocument(_ sender: Any?) {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.movie, .mpeg4Movie, .quickTimeMovie, .video]
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.title = "Open Movie"
+        
+        if panel.runModal() == .OK {
+            for url in panel.urls {
+                createNewWindow(with: url)
+            }
+        }
     }
 }

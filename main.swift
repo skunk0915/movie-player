@@ -29,6 +29,9 @@ final class PlayerViewController: NSViewController {
     private var repeatButton: NSButton?
     private var reverseButton: NSButton?
 
+    private var hideTimer: Timer?
+    private let hideDelay: TimeInterval = 0.5
+
     override func loadView() {
         let dropView = FileDropView()
         view = dropView
@@ -82,6 +85,7 @@ final class PlayerViewController: NSViewController {
             NotificationCenter.default.removeObserver(endObserver)
         }
         if let boundaryObserver { player.removeTimeObserver(boundaryObserver) }
+        hideTimer?.invalidate()
     }
 
     func promptOpenFile() {
@@ -516,20 +520,45 @@ final class PlayerViewController: NSViewController {
 
     private func addTrackingArea() {
         trackingArea.map { view.removeTrackingArea($0) }
-        let options: NSTrackingArea.Options = [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect]
+        let options: NSTrackingArea.Options = [.mouseEnteredAndExited, .mouseMoved, .activeInActiveApp, .inVisibleRect]
         let area = NSTrackingArea(rect: .zero, options: options, owner: self, userInfo: nil)
         view.addTrackingArea(area)
         trackingArea = area
     }
 
     override func mouseEntered(with event: NSEvent) {
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.15
-            controlsContainer?.animator().alphaValue = 1.0
-        }
+        showControls()
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        showControls()
     }
 
     override func mouseExited(with event: NSEvent) {
+        // Optional: hide immediately on exit, or just let timer expire?
+        // Let's hide immediately for a cleaner feel if leaving the window.
+        // But if just leaving the tracking area (which is the whole view), yes hide.
+        hideControls()
+    }
+    
+    private func showControls() {
+        hideTimer?.invalidate()
+        
+        if controlsContainer?.alphaValue == 0.0 {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.15
+                controlsContainer?.animator().alphaValue = 1.0
+            }
+        }
+        // Restart timer
+        hideTimer = Timer.scheduledTimer(withTimeInterval: hideDelay, repeats: false) { [weak self] _ in
+            self?.hideControls()
+        }
+    }
+    
+    private func hideControls() {
+        hideTimer?.invalidate()
+        hideTimer = nil
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.25
             controlsContainer?.animator().alphaValue = 0.0

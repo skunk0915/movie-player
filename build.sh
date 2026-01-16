@@ -53,9 +53,9 @@ else
   <key>CFBundleIdentifier</key>
   <string>local.movie-player</string>
   <key>CFBundleVersion</key>
-  <string>1</string>
+  <string>3</string>
   <key>CFBundleShortVersionString</key>
-  <string>1.0</string>
+  <string>1.2</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleExecutable</key>
@@ -111,5 +111,8 @@ if [[ "${1:-}" == "install" ]]; then
   echo "Installed: /Applications/$APP_BUNDLE"
   echo "You may need to right-click > Open on first launch due to Gatekeeper."
 fi
+
+# Force register the local build to ensure Finder uses this one
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP_BUNDLE"
 
 echo "Built $APP_BUNDLE"
