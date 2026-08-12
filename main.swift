@@ -29,8 +29,9 @@ final class PlayerViewController: NSViewController {
     private var repeatButton: NSButton?
     private var reverseButton: NSButton?
 
+    private var eventMonitor: Any?
     private var hideTimer: Timer?
-    private let hideDelay: TimeInterval = 0.5
+    private let hideDelay: TimeInterval = 1.5 // Increased delay for better UX
 
     override func loadView() {
         let dropView = FileDropView()
@@ -58,15 +59,12 @@ final class PlayerViewController: NSViewController {
             playerView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
 
-        // Add custom overlay controls into content overlay view
-        setupOverlayControls()
-
-        // Track mouse hover to show/hide overlay controls
+        // Initial tracking area setup
         addTrackingArea()
 
-        // Handle key events globally within the app window
-        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self else { return event }
+        // Handle key events locally, but only if this window is key
+        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self = self, let window = self.view.window, window.isKeyWindow else { return event }
             if self.handleKey(event: event) { return nil }
             return event
         }
@@ -85,7 +83,16 @@ final class PlayerViewController: NSViewController {
             NotificationCenter.default.removeObserver(endObserver)
         }
         if let boundaryObserver { player.removeTimeObserver(boundaryObserver) }
+        if let monitor = eventMonitor {
+            NSEvent.removeMonitor(monitor)
+        }
         hideTimer?.invalidate()
+    }
+
+    override func viewWillAppear() {
+        super.viewWillAppear()
+        addTrackingArea()
+        setupOverlayControls()
     }
 
     func promptOpenFile() {
@@ -117,6 +124,11 @@ final class PlayerViewController: NSViewController {
         rotationQuarterTurns = 0
         applyRotationTransform()
 
+        // Reset AB repeat for new media
+        repeatStart = nil
+        repeatEnd = nil
+        updateRepeatReverseButtons()
+
         // Observe end-of-item to enforce looping at boundaries
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
@@ -140,17 +152,22 @@ final class PlayerViewController: NSViewController {
     }
 
     private func currentLoopRange() -> (start: CMTime, end: CMTime)? {
-        // If A and B are set, always use them regardless of toggles
-        if let a = repeatStart, let b = repeatEnd, b > a {
-            return (a, b)
-        }
-        // Otherwise, only loop when Repeat or Reverse is enabled
+        // Only loop when Repeat or Reverse is enabled
         guard isRepeatEnabled || isPingPongEnabled else { return nil }
         guard let item = player.currentItem else { return nil }
+
+        // Priority 1: A-B Repeat (if both points are set and valid)
+        if let a = repeatStart, let b = repeatEnd, CMTimeCompare(b, a) > 0 {
+            return (a, b)
+        }
+        
+        // Priority 2: Whole video Repeat
         let duration = item.duration
-        guard duration.isNumeric && duration.seconds.isFinite else { return nil }
-        // No A/B set: loop the whole video
-        return (CMTime.zero, duration)
+        if duration.isNumeric && duration.seconds > 0 {
+            return (CMTime.zero, duration)
+        }
+        
+        return nil
     }
 
     private func handleLooping(at current: CMTime) {
@@ -164,26 +181,27 @@ final class PlayerViewController: NSViewController {
             case .forward:
                 if current >= CMTimeSubtract(b, epsilon) {
                     playbackDirection = .backward
-                    // Nudge inside the boundary and reverse
                     let target = CMTimeSubtract(b, epsilon)
                     player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
-                    let baseRate = allowedRates[currentRateIndex]
-                    player.rate = -baseRate
+                    player.rate = -allowedRates[currentRateIndex]
                 }
             case .backward:
                 if current <= CMTimeAdd(a, epsilon) {
                     playbackDirection = .forward
                     let target = CMTimeAdd(a, epsilon)
                     player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
-                    let baseRate = allowedRates[currentRateIndex]
-                    player.rate = baseRate
+                    player.rate = allowedRates[currentRateIndex]
                 }
             }
         } else {
-            // Forward-only loop (applies to A–B if set, otherwise whole video when Repeat ON)
-            if current >= CMTimeSubtract(b, epsilon) {
-                let target = CMTimeAdd(a, epsilon)
-                player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+            // Forward-only loop
+            // Jump if we passed the end point OR if we are significantly before the start point (when AB is set)
+            let isABSet = (repeatStart != nil && repeatEnd != nil)
+            let hasPassedEnd = (current >= CMTimeSubtract(b, epsilon))
+            let isBeforeStart = isABSet && (current < CMTimeSubtract(a, epsilon))
+
+            if hasPassedEnd || isBeforeStart {
+                player.seek(to: a, toleranceBefore: .zero, toleranceAfter: .zero)
                 if player.rate <= 0 {
                     playbackDirection = .forward
                     player.rate = allowedRates[currentRateIndex]
@@ -307,6 +325,11 @@ final class PlayerViewController: NSViewController {
         }
         repeatEnd = now
         showHUD(text: "B: " + timeString(from: now))
+        
+        // Auto-enable repeat when B is set
+        isRepeatEnabled = true
+        updateRepeatReverseButtons()
+        
         installBoundaryObserversForCurrentLoopRange()
     }
 
@@ -456,6 +479,7 @@ final class PlayerViewController: NSViewController {
 
     // MARK: - Overlay controls
     private func setupOverlayControls() {
+        if controlsContainer != nil { return } // Already setup
         guard let overlay = playerView.contentOverlayView else { return }
 
         let container = NSView()
@@ -542,6 +566,9 @@ final class PlayerViewController: NSViewController {
     }
     
     private func showControls() {
+        if controlsContainer == nil {
+            setupOverlayControls()
+        }
         hideTimer?.invalidate()
         
         if controlsContainer?.alphaValue == 0.0 {

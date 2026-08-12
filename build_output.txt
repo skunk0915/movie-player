@@ -1,0 +1,121 @@
+main.swift:92:19: error: method does not override any method from its superclass
+ 90 |     }
+ 91 | 
+ 92 |     override func viewDidMoveToWindow() {
+    |                   `- error: method does not override any method from its superclass
+ 93 |         super.viewDidMoveToWindow()
+ 94 |         if view.window != nil {
+
+main.swift:93:15: error: value of type 'NSViewController' has no member 'viewDidMoveToWindow'
+ 91 | 
+ 92 |     override func viewDidMoveToWindow() {
+ 93 |         super.viewDidMoveToWindow()
+    |               `- error: value of type 'NSViewController' has no member 'viewDidMoveToWindow'
+ 94 |         if view.window != nil {
+ 95 |             addTrackingArea()
+
+main.swift:349:38: warning: 'tracks(withMediaType:)' was deprecated in macOS 13.0: Use loadTracks(withMediaType:) instead [#DeprecatedDeclaration]
+347 |     private func applyRotationTransform() {
+348 |         guard let item = player.currentItem,
+349 |               let track = item.asset.tracks(withMediaType: .video).first else {
+    |                                      `- warning: 'tracks(withMediaType:)' was deprecated in macOS 13.0: Use loadTracks(withMediaType:) instead [#DeprecatedDeclaration]
+350 |             // No item yet; nothing to rotate
+351 |             player.currentItem?.videoComposition = nil
+
+main.swift:356:29: warning: 'naturalSize' was deprecated in macOS 13.0: Use load(.naturalSize) instead [#DeprecatedDeclaration]
+354 | 
+355 |         // Compute displayed size after the asset's preferredTransform
+356 |         let natural = track.naturalSize
+    |                             `- warning: 'naturalSize' was deprecated in macOS 13.0: Use load(.naturalSize) instead [#DeprecatedDeclaration]
+357 |         let displayed = natural.applying(track.preferredTransform)
+358 |         let w = abs(displayed.width)
+
+main.swift:357:48: warning: 'preferredTransform' was deprecated in macOS 13.0: Use load(.preferredTransform) instead [#DeprecatedDeclaration]
+355 |         // Compute displayed size after the asset's preferredTransform
+356 |         let natural = track.naturalSize
+357 |         let displayed = natural.applying(track.preferredTransform)
+    |                                                `- warning: 'preferredTransform' was deprecated in macOS 13.0: Use load(.preferredTransform) instead [#DeprecatedDeclaration]
+358 |         let w = abs(displayed.width)
+359 |         let h = abs(displayed.height)
+
+main.swift:361:27: warning: 'AVMutableVideoComposition' was deprecated in macOS 26.0: Use AVVideoComposition.Configuration instead [#DeprecatedDeclaration]
+359 |         let h = abs(displayed.height)
+360 | 
+361 |         let composition = AVMutableVideoComposition()
+    |                           `- warning: 'AVMutableVideoComposition' was deprecated in macOS 26.0: Use AVVideoComposition.Configuration instead [#DeprecatedDeclaration]
+362 |         composition.frameDuration = CMTime(value: 1, timescale: 30)
+363 | 
+
+main.swift:364:27: warning: 'AVMutableVideoCompositionInstruction' was deprecated in macOS 26.0: Use AVVideoCompositionInstruction.Configuration instead [#DeprecatedDeclaration]
+362 |         composition.frameDuration = CMTime(value: 1, timescale: 30)
+363 | 
+364 |         let instruction = AVMutableVideoCompositionInstruction()
+    |                           `- warning: 'AVMutableVideoCompositionInstruction' was deprecated in macOS 26.0: Use AVVideoCompositionInstruction.Configuration instead [#DeprecatedDeclaration]
+365 |         instruction.timeRange = CMTimeRange(start: .zero, duration: item.asset.duration)
+366 | 
+
+main.swift:365:80: warning: 'duration' was deprecated in macOS 13.0: Use load(.duration) instead [#DeprecatedDeclaration]
+363 | 
+364 |         let instruction = AVMutableVideoCompositionInstruction()
+365 |         instruction.timeRange = CMTimeRange(start: .zero, duration: item.asset.duration)
+    |                                                                                `- warning: 'duration' was deprecated in macOS 13.0: Use load(.duration) instead [#DeprecatedDeclaration]
+366 | 
+367 |         let layerInstruction = AVMutableVideoCompositionLayerInstruction(assetTrack: track)
+
+main.swift:367:32: warning: 'AVMutableVideoCompositionLayerInstruction' was deprecated in macOS 26.0: Use AVVideoCompositionLayerInstruction.Configuration instead [#DeprecatedDeclaration]
+365 |         instruction.timeRange = CMTimeRange(start: .zero, duration: item.asset.duration)
+366 | 
+367 |         let layerInstruction = AVMutableVideoCompositionLayerInstruction(assetTrack: track)
+    |                                `- warning: 'AVMutableVideoCompositionLayerInstruction' was deprecated in macOS 26.0: Use AVVideoCompositionLayerInstruction.Configuration instead [#DeprecatedDeclaration]
+368 | 
+369 |         var transform = track.preferredTransform
+
+main.swift:369:31: warning: 'preferredTransform' was deprecated in macOS 13.0: Use load(.preferredTransform) instead [#DeprecatedDeclaration]
+367 |         let layerInstruction = AVMutableVideoCompositionLayerInstruction(assetTrack: track)
+368 | 
+369 |         var transform = track.preferredTransform
+    |                               `- warning: 'preferredTransform' was deprecated in macOS 13.0: Use load(.preferredTransform) instead [#DeprecatedDeclaration]
+370 |         switch rotationQuarterTurns {
+371 |         case 1: // 90°
+
+main.swift:396:15: warning: 'loadValuesAsynchronously(forKeys:completionHandler:)' was deprecated in macOS 13.0: Use load(_:) instead.  For non-deprecated properties that do not have an AVAsyncProperty equivalent, continue to query these properties synchronously [#DeprecatedDeclaration]
+394 | 
+395 |     private func resizeWindowToVideo(for asset: AVAsset) {
+396 |         asset.loadValuesAsynchronously(forKeys: ["tracks"]) { [weak self] in
+    |               `- warning: 'loadValuesAsynchronously(forKeys:completionHandler:)' was deprecated in macOS 13.0: Use load(_:) instead.  For non-deprecated properties that do not have an AVAsyncProperty equivalent, continue to query these properties synchronously [#DeprecatedDeclaration]
+397 |             guard let self else { return }
+398 |             var natural = CGSize(width: 960, height: 540)
+
+main.swift:400:32: warning: 'statusOfValue(forKey:error:)' was deprecated in macOS 13.0: Use status(of:) instead [#DeprecatedDeclaration]
+398 |             var natural = CGSize(width: 960, height: 540)
+399 |             var error: NSError?
+400 |             let status = asset.statusOfValue(forKey: "tracks", error: &error)
+    |                                `- warning: 'statusOfValue(forKey:error:)' was deprecated in macOS 13.0: Use status(of:) instead [#DeprecatedDeclaration]
+401 |             if status == .loaded {
+402 |                 if let track = asset.tracks(withMediaType: .video).first {
+
+main.swift:402:38: warning: 'tracks(withMediaType:)' was deprecated in macOS 13.0: Use loadTracks(withMediaType:) instead [#DeprecatedDeclaration]
+400 |             let status = asset.statusOfValue(forKey: "tracks", error: &error)
+401 |             if status == .loaded {
+402 |                 if let track = asset.tracks(withMediaType: .video).first {
+    |                                      `- warning: 'tracks(withMediaType:)' was deprecated in macOS 13.0: Use loadTracks(withMediaType:) instead [#DeprecatedDeclaration]
+403 |                     let transformed = track.naturalSize.applying(track.preferredTransform)
+404 |                     natural = CGSize(width: abs(transformed.width), height: abs(transformed.height))
+
+main.swift:403:45: warning: 'naturalSize' was deprecated in macOS 13.0: Use load(.naturalSize) instead [#DeprecatedDeclaration]
+401 |             if status == .loaded {
+402 |                 if let track = asset.tracks(withMediaType: .video).first {
+403 |                     let transformed = track.naturalSize.applying(track.preferredTransform)
+    |                                             `- warning: 'naturalSize' was deprecated in macOS 13.0: Use load(.naturalSize) instead [#DeprecatedDeclaration]
+404 |                     natural = CGSize(width: abs(transformed.width), height: abs(transformed.height))
+405 |                 }
+
+main.swift:403:72: warning: 'preferredTransform' was deprecated in macOS 13.0: Use load(.preferredTransform) instead [#DeprecatedDeclaration]
+401 |             if status == .loaded {
+402 |                 if let track = asset.tracks(withMediaType: .video).first {
+403 |                     let transformed = track.naturalSize.applying(track.preferredTransform)
+    |                                                                        `- warning: 'preferredTransform' was deprecated in macOS 13.0: Use load(.preferredTransform) instead [#DeprecatedDeclaration]
+404 |                     natural = CGSize(width: abs(transformed.width), height: abs(transformed.height))
+405 |                 }
+
+[#DeprecatedDeclaration]: <https://docs.swift.org/compiler/documentation/diagnostics/deprecated-declaration>
