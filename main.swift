@@ -30,6 +30,12 @@ final class PlayerViewController: NSViewController {
     private var reverseButton: NSButton?
 
     private var eventMonitor: Any?
+    private var scrollMonitor: Any?
+    private var isScrollSeeking: Bool = false
+    private var wasPlayingBeforeScroll: Bool = false
+    private var targetScrollTime: CMTime = .zero
+    private var lastSeekTimestamp: Date = .distantPast
+    private var scrollEndTimer: Timer?
     private var hideTimer: Timer?
     private let hideDelay: TimeInterval = 1.5 // Increased delay for better UX
 
@@ -69,6 +75,13 @@ final class PlayerViewController: NSViewController {
             return event
         }
 
+        // Handle scroll wheel / trackpad gestures locally for smooth seeking
+        scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+            guard let self = self, let window = self.view.window, window.isKeyWindow else { return event }
+            if self.handleScrollWheel(event: event) { return nil }
+            return event
+        }
+
         // AB repeat and ping-pong watcher
         timeObserverToken = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.05, preferredTimescale: 600), queue: .main) { [weak self] current in
             self?.handleLooping(at: current)
@@ -86,6 +99,10 @@ final class PlayerViewController: NSViewController {
         if let monitor = eventMonitor {
             NSEvent.removeMonitor(monitor)
         }
+        if let monitor = scrollMonitor {
+            NSEvent.removeMonitor(monitor)
+        }
+        scrollEndTimer?.invalidate()
         hideTimer?.invalidate()
     }
 
@@ -231,6 +248,81 @@ final class PlayerViewController: NSViewController {
                 self.playbackDirection = .forward
                 let base = self.allowedRates[self.currentRateIndex]
                 self.player.rate = abs(base)
+            }
+        }
+    }
+
+    private func handleScrollWheel(event: NSEvent) -> Bool {
+        guard let item = player.currentItem else { return false }
+
+        let deltaX = event.hasPreciseScrollingDeltas ? event.scrollingDeltaX : event.deltaX * 10
+        let deltaY = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.deltaY * 10
+
+        // スクロール中（isScrollSeeking）でない場合は開始条件をゆるやかにチェック
+        if !isScrollSeeking {
+            guard abs(deltaX) > abs(deltaY), abs(deltaX) > 0.05 else { return false }
+        } else {
+            // 既にスクロール中の場合、縦移動メインでない限り（斜めや超低速な「ズルズル」移動も含め）受け入れる
+            guard abs(deltaX) * 2.0 >= abs(deltaY) || abs(deltaX) > 0.01 else { return false }
+        }
+
+        let duration = item.duration
+        guard duration.isNumeric && duration.seconds > 0 else { return false }
+
+        if !isScrollSeeking {
+            isScrollSeeking = true
+            wasPlayingBeforeScroll = (player.rate != 0)
+            player.pause()
+            targetScrollTime = player.currentTime()
+        }
+
+        // ピクセルあたりの移動秒数（左右スクロールによるシーク感度）
+        let secondsPerPixel: Double = 0.05
+        let deltaSeconds = Double(deltaX) * secondsPerPixel
+
+        if abs(deltaSeconds) > 0.0001 {
+            let newSeconds = max(0, min(duration.seconds, targetScrollTime.seconds + deltaSeconds))
+            targetScrollTime = CMTime(seconds: newSeconds, preferredTimescale: 600)
+            performSmoothSeek(to: targetScrollTime)
+        }
+
+        // スクロール停止検知用タイマー（ゆっくり動かしている最中にタイムアウトしないよう 0.4秒に設定）
+        scrollEndTimer?.invalidate()
+        scrollEndTimer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: false) { [weak self] _ in
+            self?.finishScrollSeeking()
+        }
+
+        if event.phase == .ended || event.phase == .cancelled || (event.phase == [] && event.momentumPhase == .ended) {
+            finishScrollSeeking()
+        }
+
+        return true
+    }
+
+    private func performSmoothSeek(to targetTime: CMTime) {
+        showHUD(text: timeString(from: targetTime))
+
+        let now = Date()
+        // 直近のseekから0.03秒（約30fps）未満の場合は適度に間引く
+        guard now.timeIntervalSince(lastSeekTimestamp) >= 0.03 else { return }
+        lastSeekTimestamp = now
+
+        let tolerance = CMTime(seconds: 0.08, preferredTimescale: 600)
+        player.seek(to: targetTime, toleranceBefore: tolerance, toleranceAfter: tolerance)
+    }
+
+    private func finishScrollSeeking() {
+        scrollEndTimer?.invalidate()
+        scrollEndTimer = nil
+
+        guard isScrollSeeking else { return }
+        isScrollSeeking = false
+
+        let finalTime = targetScrollTime
+        player.seek(to: finalTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            guard let self = self else { return }
+            if self.wasPlayingBeforeScroll {
+                self.setRateIndex(self.currentRateIndex)
             }
         }
     }
