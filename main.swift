@@ -24,20 +24,25 @@ final class PlayerViewController: NSViewController {
     private var isPingPongEnabled: Bool = false
     private var rotationQuarterTurns: Int = 0
 
-    private var controlsContainer: NSView?
+    private var controlsContainer: HUDContainerView?
     private var trackingArea: NSTrackingArea?
-    private var repeatButton: NSButton?
-    private var reverseButton: NSButton?
+    private var aButton: ModernHUDButton?
+    private var bButton: ModernHUDButton?
+    private var clearButton: ModernHUDButton?
+    private var repeatButton: ModernHUDButton?
+    private var reverseButton: ModernHUDButton?
 
     private var eventMonitor: Any?
     private var scrollMonitor: Any?
+    private var mouseMonitor: Any?
+    private var lastMouseLocation: NSPoint = .zero
     private var isScrollSeeking: Bool = false
     private var wasPlayingBeforeScroll: Bool = false
     private var targetScrollTime: CMTime = .zero
     private var lastSeekTimestamp: Date = .distantPast
     private var scrollEndTimer: Timer?
-    private var hideTimer: Timer?
-    private let hideDelay: TimeInterval = 1.5 // Increased delay for better UX
+    private var hideControlsWorkItem: DispatchWorkItem?
+    private let controlsHideDelay: TimeInterval = 0.5
 
     override func loadView() {
         let dropView = FileDropView()
@@ -78,7 +83,19 @@ final class PlayerViewController: NSViewController {
         // Handle scroll wheel / trackpad gestures locally for smooth seeking
         scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
             guard let self = self, let window = self.view.window, window.isKeyWindow else { return event }
+            self.handleUserActivity()
             if self.handleScrollWheel(event: event) { return nil }
+            return event
+        }
+
+        // Handle mouse movement / clicks to reveal overlay controls
+        mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDown, .rightMouseDown]) { [weak self] event in
+            guard let self = self, let window = self.view.window, window.isKeyWindow else { return event }
+            if event.type == .mouseMoved {
+                self.handleMouseMoved(event: event)
+            } else {
+                self.handleUserActivity()
+            }
             return event
         }
 
@@ -102,8 +119,11 @@ final class PlayerViewController: NSViewController {
         if let monitor = scrollMonitor {
             NSEvent.removeMonitor(monitor)
         }
+        if let monitor = mouseMonitor {
+            NSEvent.removeMonitor(monitor)
+        }
         scrollEndTimer?.invalidate()
-        hideTimer?.invalidate()
+        hideControlsWorkItem?.cancel()
     }
 
     override func viewWillAppear() {
@@ -144,7 +164,9 @@ final class PlayerViewController: NSViewController {
         // Reset AB repeat for new media
         repeatStart = nil
         repeatEnd = nil
+        updateABButtons()
         updateRepeatReverseButtons()
+        showControls()
 
         // Observe end-of-item to enforce looping at boundaries
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
@@ -400,6 +422,8 @@ final class PlayerViewController: NSViewController {
         repeatStart = now
         if let b = repeatEnd, b <= now { repeatEnd = nil }
         showHUD(text: "A: " + timeString(from: now))
+        updateABButtons()
+        showControls()
         installBoundaryObserversForCurrentLoopRange()
     }
 
@@ -421,6 +445,8 @@ final class PlayerViewController: NSViewController {
         // Auto-enable repeat when B is set
         isRepeatEnabled = true
         updateRepeatReverseButtons()
+        updateABButtons()
+        showControls()
         
         installBoundaryObserversForCurrentLoopRange()
     }
@@ -429,6 +455,8 @@ final class PlayerViewController: NSViewController {
         repeatStart = nil
         repeatEnd = nil
         showHUD(text: "AB cleared")
+        updateABButtons()
+        showControls()
         installBoundaryObserversForCurrentLoopRange()
     }
 
@@ -574,64 +602,76 @@ final class PlayerViewController: NSViewController {
         if controlsContainer != nil { return } // Already setup
         guard let overlay = playerView.contentOverlayView else { return }
 
-        let container = NSView()
+        let container = HUDContainerView()
         container.translatesAutoresizingMaskIntoConstraints = false
-        container.wantsLayer = true
-        container.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.25).cgColor
-        container.layer?.cornerRadius = 8
         container.alphaValue = 0.0
+        container.isHidden = true
         overlay.addSubview(container)
 
         NSLayoutConstraint.activate([
             container.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
-            container.bottomAnchor.constraint(equalTo: overlay.bottomAnchor, constant: -16)
+            container.bottomAnchor.constraint(equalTo: overlay.bottomAnchor, constant: -24)
         ])
 
         let stack = NSStackView()
         stack.orientation = .horizontal
         stack.spacing = 8
+        stack.alignment = .centerY
         stack.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(stack)
 
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 8),
-            stack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -8),
-            stack.topAnchor.constraint(equalTo: container.topAnchor, constant: 6),
-            stack.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -6)
+            stack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 10),
+            stack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -10),
+            stack.topAnchor.constraint(equalTo: container.topAnchor, constant: 7),
+            stack.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -7)
         ])
 
-        func makeMomentary(title: String, action: Selector) -> NSButton {
-            let b = NSButton(title: title, target: self, action: action)
-            b.bezelStyle = .rounded
-            b.setButtonType(.momentaryPushIn)
-            b.translatesAutoresizingMaskIntoConstraints = false
-            return b
-        }
+        let aBtn = ModernHUDButton(title: "A", target: self, action: #selector(didTapA), style: .normal)
+        aBtn.toolTip = "A地点を設定（現在位置 / キー: [ ）"
 
-        func makeToggle(title: String, action: Selector) -> NSButton {
-            let b = NSButton(title: title, target: self, action: action)
-            b.bezelStyle = .rounded
-            b.setButtonType(.pushOnPushOff)
-            b.translatesAutoresizingMaskIntoConstraints = false
-            return b
-        }
+        let bBtn = ModernHUDButton(title: "B", target: self, action: #selector(didTapB), style: .normal)
+        bBtn.toolTip = "B地点を設定（現在位置 / キー: ] ）"
 
-        let aBtn = makeMomentary(title: "A", action: #selector(didTapA))
-        aBtn.toolTip = "Set A"
-        let bBtn = makeMomentary(title: "B", action: #selector(didTapB))
-        bBtn.toolTip = "Set B"
-        let clrBtn = makeMomentary(title: "AB Off", action: #selector(didTapClearAB))
-        clrBtn.toolTip = "Clear A-B"
-        let rptBtn = makeToggle(title: "Repeat OFF", action: #selector(didToggleRepeat))
-        rptBtn.toolTip = "Toggle repeat"
-        let revBtn = makeToggle(title: "Reverse OFF", action: #selector(didToggleReverse))
-        revBtn.toolTip = "Toggle ping-pong (reverse at edges)"
+        let clrBtn = ModernHUDButton(title: "Clear AB", target: self, action: #selector(didTapClearAB), style: .normal)
+        clrBtn.toolTip = "A-B区間を解除（キー: / ）"
 
-        [aBtn, bBtn, clrBtn, rptBtn, revBtn].forEach { stack.addArrangedSubview($0) }
+        let separator = NSView()
+        separator.wantsLayer = true
+        separator.layer?.backgroundColor = NSColor(white: 1.0, alpha: 0.22).cgColor
+        separator.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            separator.widthAnchor.constraint(equalToConstant: 1),
+            separator.heightAnchor.constraint(equalToConstant: 18)
+        ])
+
+        let rptBtn = ModernHUDButton(
+            title: "Repeat OFF",
+            target: self,
+            action: #selector(didToggleRepeat),
+            style: .toggle(activeColor: NSColor(red: 0.08, green: 0.48, blue: 0.98, alpha: 0.95))
+        )
+        rptBtn.toolTip = "リピート再生のON/OFF"
+
+        let revBtn = ModernHUDButton(
+            title: "Reverse OFF",
+            target: self,
+            action: #selector(didToggleReverse),
+            style: .toggle(activeColor: NSColor(red: 0.62, green: 0.30, blue: 0.88, alpha: 0.95))
+        )
+        revBtn.toolTip = "端で反転（ピンポン再生）のON/OFF"
+
+        [aBtn, bBtn, clrBtn, separator, rptBtn, revBtn].forEach { stack.addArrangedSubview($0) }
 
         controlsContainer = container
+        aButton = aBtn
+        bButton = bBtn
+        clearButton = clrBtn
         repeatButton = rptBtn
         reverseButton = revBtn
+
+        updateABButtons()
+        updateRepeatReverseButtons()
     }
 
     private func addTrackingArea() {
@@ -642,46 +682,74 @@ final class PlayerViewController: NSViewController {
         trackingArea = area
     }
 
-    override func mouseEntered(with event: NSEvent) {
+    private func handleMouseMoved(event: NSEvent) {
+        let loc = event.locationInWindow
+        // マウスが実際に0.5px以上動いた場合のみ検知（静止中の偽イベント防止）
+        guard abs(loc.x - lastMouseLocation.x) > 0.5 || abs(loc.y - lastMouseLocation.y) > 0.5 else { return }
+        lastMouseLocation = loc
+        handleUserActivity()
+    }
+
+    private func handleUserActivity() {
         showControls()
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        handleMouseMoved(event: event)
     }
 
     override func mouseMoved(with event: NSEvent) {
-        showControls()
+        handleMouseMoved(event: event)
     }
 
     override func mouseExited(with event: NSEvent) {
-        // Optional: hide immediately on exit, or just let timer expire?
-        // Let's hide immediately for a cleaner feel if leaving the window.
-        // But if just leaving the tracking area (which is the whole view), yes hide.
-        hideControls()
+        scheduleHideControls(delay: 0.1)
     }
-    
+
     private func showControls() {
         if controlsContainer == nil {
             setupOverlayControls()
         }
-        hideTimer?.invalidate()
-        
-        if controlsContainer?.alphaValue == 0.0 {
+        guard let container = controlsContainer else { return }
+
+        hideControlsWorkItem?.cancel()
+        hideControlsWorkItem = nil
+
+        if container.isHidden || container.alphaValue < 1.0 {
+            container.isHidden = false
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0.15
-                controlsContainer?.animator().alphaValue = 1.0
+                container.animator().alphaValue = 1.0
             }
         }
-        // Restart timer
-        hideTimer = Timer.scheduledTimer(withTimeInterval: hideDelay, repeats: false) { [weak self] _ in
+
+        scheduleHideControls()
+    }
+
+    private func scheduleHideControls(delay: TimeInterval? = nil) {
+        hideControlsWorkItem?.cancel()
+
+        let timeout = delay ?? controlsHideDelay
+        let work = DispatchWorkItem { [weak self] in
             self?.hideControls()
         }
+        hideControlsWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + timeout, execute: work)
     }
-    
+
     private func hideControls() {
-        hideTimer?.invalidate()
-        hideTimer = nil
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.25
-            controlsContainer?.animator().alphaValue = 0.0
-        }
+        hideControlsWorkItem?.cancel()
+        hideControlsWorkItem = nil
+        guard let container = controlsContainer, !container.isHidden else { return }
+
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = 0.2
+            container.animator().alphaValue = 0.0
+        }, completionHandler: { [weak container] in
+            if let container = container, container.alphaValue == 0.0 {
+                container.isHidden = true
+            }
+        })
     }
 
     @objc private func didTapA() { setRepeatStart() }
@@ -691,20 +759,49 @@ final class PlayerViewController: NSViewController {
         isRepeatEnabled.toggle()
         updateRepeatReverseButtons()
         showHUD(text: isRepeatEnabled ? "Repeat ON" : "Repeat OFF")
+        showControls()
         installBoundaryObserversForCurrentLoopRange()
     }
     @objc private func didToggleReverse(_ sender: NSButton) {
         isPingPongEnabled.toggle()
         updateRepeatReverseButtons()
         showHUD(text: isPingPongEnabled ? "Reverse ON" : "Reverse OFF")
+        showControls()
         installBoundaryObserversForCurrentLoopRange()
     }
 
+    private func updateABButtons() {
+        if let a = repeatStart {
+            aButton?.title = "A: " + timeString(from: a)
+            aButton?.isActive = true
+        } else {
+            aButton?.title = "A"
+            aButton?.isActive = false
+        }
+
+        if let b = repeatEnd {
+            bButton?.title = "B: " + timeString(from: b)
+            bButton?.isActive = true
+        } else {
+            bButton?.title = "B"
+            bButton?.isActive = false
+        }
+
+        let hasAB = (repeatStart != nil || repeatEnd != nil)
+        clearButton?.alphaValue = hasAB ? 1.0 : 0.5
+        aButton?.updateAppearance()
+        bButton?.updateAppearance()
+        clearButton?.updateAppearance()
+    }
+
     private func updateRepeatReverseButtons() {
-        repeatButton?.state = isRepeatEnabled ? .on : .off
-        reverseButton?.state = isPingPongEnabled ? .on : .off
+        repeatButton?.isActive = isRepeatEnabled
         repeatButton?.title = isRepeatEnabled ? "Repeat ON" : "Repeat OFF"
+        repeatButton?.updateAppearance()
+
+        reverseButton?.isActive = isPingPongEnabled
         reverseButton?.title = isPingPongEnabled ? "Reverse ON" : "Reverse OFF"
+        reverseButton?.updateAppearance()
     }
 
     private func installBoundaryObserversForCurrentLoopRange() {
@@ -722,6 +819,174 @@ final class PlayerViewController: NSViewController {
             let current = self.player.currentTime()
             self.handleLooping(at: current)
         }
+    }
+}
+
+// MARK: - Modern HUD Components
+
+final class HUDContainerView: NSView {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setup()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        setup()
+    }
+
+    private func setup() {
+        wantsLayer = true
+        layer?.cornerRadius = 12
+        layer?.masksToBounds = false
+        layer?.backgroundColor = NSColor(red: 0.11, green: 0.12, blue: 0.14, alpha: 0.95).cgColor
+        layer?.borderColor = NSColor(white: 1.0, alpha: 0.22).cgColor
+        layer?.borderWidth = 1.0
+
+        let shadow = NSShadow()
+        shadow.shadowColor = NSColor.black.withAlphaComponent(0.65)
+        shadow.shadowOffset = NSSize(width: 0, height: -3)
+        shadow.shadowBlurRadius = 12
+        self.shadow = shadow
+    }
+}
+
+final class ModernHUDButton: NSButton {
+    enum Style {
+        case normal
+        case toggle(activeColor: NSColor)
+    }
+
+    var buttonStyle: Style = .normal {
+        didSet { updateAppearance() }
+    }
+
+    var isActive: Bool = false {
+        didSet { updateAppearance() }
+    }
+
+    private var isHovered: Bool = false {
+        didSet { updateAppearance() }
+    }
+
+    private var trackingAreaRef: NSTrackingArea?
+
+    init(title: String, target: AnyObject?, action: Selector?, style: Style = .normal) {
+        super.init(frame: .zero)
+        self.buttonStyle = style
+        self.target = target
+        self.action = action
+        self.title = title
+        commonInit()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        commonInit()
+    }
+
+    override var title: String {
+        didSet { updateAppearance() }
+    }
+
+    private func commonInit() {
+        isBordered = false
+        wantsLayer = true
+        alignment = .center
+        layer?.cornerRadius = 6
+        layer?.masksToBounds = true
+        layer?.borderWidth = 1.0
+        translatesAutoresizingMaskIntoConstraints = false
+        updateAppearance()
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingAreaRef {
+            removeTrackingArea(trackingAreaRef)
+        }
+        let options: NSTrackingArea.Options = [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect]
+        let area = NSTrackingArea(rect: bounds, options: options, owner: self, userInfo: nil)
+        addTrackingArea(area)
+        trackingAreaRef = area
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        isHovered = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        isHovered = false
+    }
+
+    override var intrinsicContentSize: NSSize {
+        let size = super.intrinsicContentSize
+        return NSSize(width: max(size.width + 20, 52), height: 28)
+    }
+
+    func updateAppearance() {
+        let titleColor: NSColor = .white
+        let font = NSFont.systemFont(ofSize: 12, weight: isActive ? .bold : .medium)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        let attrTitle = NSAttributedString(
+            string: title,
+            attributes: [
+                .foregroundColor: titleColor,
+                .font: font,
+                .paragraphStyle: paragraph
+            ]
+        )
+        attributedTitle = attrTitle
+
+        switch buttonStyle {
+        case .normal:
+            if isActive {
+                let emerald = NSColor(red: 0.15, green: 0.55, blue: 0.35, alpha: 0.95)
+                if isHovered {
+                    layer?.backgroundColor = emerald.blended(withFraction: 0.15, of: .white)?.cgColor ?? emerald.cgColor
+                    layer?.borderColor = NSColor.white.withAlphaComponent(0.6).cgColor
+                } else {
+                    layer?.backgroundColor = emerald.cgColor
+                    layer?.borderColor = NSColor(white: 1.0, alpha: 0.35).cgColor
+                }
+            } else {
+                if isHovered {
+                    layer?.backgroundColor = NSColor(red: 0.32, green: 0.34, blue: 0.38, alpha: 0.98).cgColor
+                    layer?.borderColor = NSColor(white: 1.0, alpha: 0.45).cgColor
+                } else {
+                    layer?.backgroundColor = NSColor(red: 0.22, green: 0.23, blue: 0.26, alpha: 0.92).cgColor
+                    layer?.borderColor = NSColor(white: 1.0, alpha: 0.22).cgColor
+                }
+            }
+
+        case .toggle(let activeColor):
+            if isActive {
+                if isHovered {
+                    layer?.backgroundColor = activeColor.blended(withFraction: 0.15, of: .white)?.cgColor ?? activeColor.cgColor
+                    layer?.borderColor = NSColor.white.withAlphaComponent(0.65).cgColor
+                } else {
+                    layer?.backgroundColor = activeColor.cgColor
+                    layer?.borderColor = NSColor.white.withAlphaComponent(0.35).cgColor
+                }
+            } else {
+                if isHovered {
+                    layer?.backgroundColor = NSColor(red: 0.32, green: 0.34, blue: 0.38, alpha: 0.98).cgColor
+                    layer?.borderColor = NSColor(white: 1.0, alpha: 0.45).cgColor
+                } else {
+                    layer?.backgroundColor = NSColor(red: 0.22, green: 0.23, blue: 0.26, alpha: 0.92).cgColor
+                    layer?.borderColor = NSColor(white: 1.0, alpha: 0.22).cgColor
+                }
+            }
+        }
+        invalidateIntrinsicContentSize()
     }
 }
 
