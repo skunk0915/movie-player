@@ -14,6 +14,7 @@ class MovieWindowController: NSWindowController, NSWindowDelegate {
         win.setContentSize(NSSize(width: 1000, height: 600))
         win.center()
         win.title = "Movie Player"
+        win.acceptsMouseMovedEvents = true
         win.contentViewController = playerViewController
         
         self.init(window: win)
@@ -54,6 +55,16 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         
         // Ensure "File > New" menu works if not present by default
         setupMenu()
+
+        // Check command line arguments for movie files
+        if pendingOpenURLs.isEmpty && CommandLine.arguments.count > 1 {
+            for arg in CommandLine.arguments.dropFirst() {
+                if !arg.starts(with: "-") {
+                    let url = URL(fileURLWithPath: arg)
+                    pendingOpenURLs.append(url)
+                }
+            }
+        }
 
         // Open initial window if no files pending
         if pendingOpenURLs.isEmpty {
