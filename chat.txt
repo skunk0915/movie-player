@@ -41,3 +41,20 @@ AI: 設定UIの自動非表示ディレイ時間（controlsHideDelay）を2.0秒
 編集したファイルパス:
 - main.swift
 - README.md
+
+2026-09-16 08:52:30
+USER: 音声ファイル（MP3とか WAV ファイル）も再生できるようにしてください。
+AI: 音声ファイル（MP3、WAV、M4A、AIFF、FLAC等）の再生に対応しました。ファイル選択ダイアログ（NSOpenPanel）およびInfo.plist、build.shのCFBundleDocumentTypesに音声タイプを追加し、Finderやメニュー、ドラッグ＆ドロップから直接音声ファイルを開けるようにしました。また、音声ファイル再生時は中央にジャケットアートワーク、タイトル、アーティスト情報を洗練されたデザインで表示するオーディオカード（AudioDisplayView）を表示し、ウィンドウサイズも音声プレイヤー向けのコンパクトなサイズ（520x360）に自動調整されるようにしました。ウィンドウタイトルやrepresentedURLの更新、動画・音声間のスムーズな切り替えにも対応しています。
+編集したファイルパス:
+- AppDelegate.swift
+- Info.plist
+- build.sh
+- main.swift
+- README.md
+
+2026-09-25 11:48:43
+USER: それぞれのプロジェクトでパス変わったことで起こる問題は各プロジェクト内で修正してそのプロジェクトのchat.txtやgitコミット履歴に残して
+AI: 外付けHDD（/Volumes/8TB/pj外部/movie-player）への移行に伴い、プロジェクト内のパス依存関係を確認および更新しました。
+編集したファイルパス:
+- （相対パス設計のためコード修正なし）
+- chat.txt

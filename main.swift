@@ -1,10 +1,12 @@
 import Cocoa
 import AVKit
 import AVFoundation
+import UniformTypeIdentifiers
 
 final class PlayerViewController: NSViewController {
     private let player = AVPlayer()
     private let playerView = AVPlayerView()
+    private var audioDisplayView: AudioDisplayView?
 
     private var timeObserverToken: Any?
     private var endObserver: NSObjectProtocol?
@@ -134,11 +136,14 @@ final class PlayerViewController: NSViewController {
 
     func promptOpenFile() {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.movie, .mpeg4Movie, .quickTimeMovie, .video]
+        panel.allowedContentTypes = [
+            .movie, .mpeg4Movie, .quickTimeMovie, .video,
+            .audio, .mp3, .wav, .aiff, .mpeg4Audio
+        ]
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         panel.canChooseFiles = true
-        panel.title = "Open Movie"
+        panel.title = "Open Media"
 
         let response = panel.runModal()
         if response == .OK, let url = panel.url {
@@ -154,8 +159,12 @@ final class PlayerViewController: NSViewController {
         setRateIndex(currentRateIndex)
         player.play()
 
-        // Resize window to video's natural size
-        resizeWindowToVideo(for: item.asset)
+        // Update window title and represented URL
+        view.window?.title = url.lastPathComponent
+        view.window?.representedURL = url
+
+        // Configure display (video vs audio) and resize window
+        configureMediaDisplay(for: item, url: url)
 
         // Reset rotation when opening new media
         rotationQuarterTurns = 0
@@ -473,6 +482,10 @@ final class PlayerViewController: NSViewController {
     }
 
     private func rotate90() {
+        guard let item = player.currentItem, !item.asset.tracks(withMediaType: .video).isEmpty else {
+            showHUD(text: "Rotation N/A (Audio)")
+            return
+        }
         rotationQuarterTurns = (rotationQuarterTurns + 1) % 4
         applyRotationTransform()
         showHUD(text: "Rotate \(rotationQuarterTurns * 90)°")
@@ -526,29 +539,109 @@ final class PlayerViewController: NSViewController {
         }
     }
 
-    private func resizeWindowToVideo(for asset: AVAsset) {
-        asset.loadValuesAsynchronously(forKeys: ["tracks"]) { [weak self] in
-            guard let self else { return }
+    private func configureMediaDisplay(for item: AVPlayerItem, url: URL) {
+        let asset = item.asset
+        asset.loadValuesAsynchronously(forKeys: ["tracks", "commonMetadata"]) { [weak self] in
+            guard let self = self else { return }
+            var hasVideo = false
             var natural = CGSize(width: 960, height: 540)
             var error: NSError?
             let status = asset.statusOfValue(forKey: "tracks", error: &error)
             if status == .loaded {
                 if let track = asset.tracks(withMediaType: .video).first {
+                    hasVideo = true
                     let transformed = track.naturalSize.applying(track.preferredTransform)
                     natural = CGSize(width: abs(transformed.width), height: abs(transformed.height))
                 }
             }
+
+            let metadata = self.extractAudioMetadata(from: asset, fallbackURL: url)
+
             DispatchQueue.main.async {
                 guard let window = self.view.window else { return }
-                // Fit within the visible screen
-                let visible = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1680, height: 1050)
-                let maxSize = CGSize(width: visible.width * 0.9, height: visible.height * 0.9)
-                let scale = min(1.0, min(maxSize.width / natural.width, maxSize.height / natural.height))
-                let finalSize = CGSize(width: max(320, natural.width * scale), height: max(180, natural.height * scale))
-                window.setContentSize(finalSize)
-                window.center()
+                window.title = url.lastPathComponent
+                window.representedURL = url
+
+                if hasVideo {
+                    self.audioDisplayView?.isHidden = true
+                    self.resizeWindow(to: natural)
+                } else {
+                    self.ensureAudioDisplayView()
+                    self.audioDisplayView?.configure(title: metadata.title, artist: metadata.artist, artwork: metadata.artwork)
+                    self.audioDisplayView?.isHidden = false
+                    self.resizeWindow(to: CGSize(width: 520, height: 360))
+                }
             }
         }
+    }
+
+    private func extractAudioMetadata(from asset: AVAsset, fallbackURL: URL) -> (title: String, artist: String, artwork: NSImage?) {
+        var title: String?
+        var artist: String?
+        var artwork: NSImage?
+
+        for item in asset.commonMetadata {
+            guard let key = item.commonKey else { continue }
+            switch key {
+            case .commonKeyTitle:
+                title = item.stringValue
+            case .commonKeyArtist:
+                artist = item.stringValue
+            case .commonKeyArtwork:
+                if let data = item.dataValue {
+                    artwork = NSImage(data: data)
+                }
+            default:
+                break
+            }
+        }
+
+        let resolvedTitle: String
+        if let t = title?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty {
+            resolvedTitle = t
+        } else {
+            resolvedTitle = fallbackURL.deletingPathExtension().lastPathComponent
+        }
+
+        let ext = fallbackURL.pathExtension.uppercased()
+        let defaultSubtitle = ext.isEmpty ? "Audio File" : "\(ext) Audio"
+        let resolvedArtist: String
+        if let a = artist?.trimmingCharacters(in: .whitespacesAndNewlines), !a.isEmpty {
+            resolvedArtist = a
+        } else {
+            resolvedArtist = defaultSubtitle
+        }
+
+        return (resolvedTitle, resolvedArtist, artwork)
+    }
+
+    private func ensureAudioDisplayView() {
+        if audioDisplayView != nil { return }
+        guard let overlay = playerView.contentOverlayView else { return }
+        let audioView = AudioDisplayView()
+        audioView.translatesAutoresizingMaskIntoConstraints = false
+        if let controls = controlsContainer {
+            overlay.addSubview(audioView, positioned: .below, relativeTo: controls)
+        } else {
+            overlay.addSubview(audioView)
+        }
+        NSLayoutConstraint.activate([
+            audioView.leadingAnchor.constraint(equalTo: overlay.leadingAnchor),
+            audioView.trailingAnchor.constraint(equalTo: overlay.trailingAnchor),
+            audioView.topAnchor.constraint(equalTo: overlay.topAnchor),
+            audioView.bottomAnchor.constraint(equalTo: overlay.bottomAnchor)
+        ])
+        self.audioDisplayView = audioView
+    }
+
+    private func resizeWindow(to natural: CGSize) {
+        guard let window = self.view.window else { return }
+        let visible = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1680, height: 1050)
+        let maxSize = CGSize(width: visible.width * 0.9, height: visible.height * 0.9)
+        let scale = min(1.0, min(maxSize.width / natural.width, maxSize.height / natural.height))
+        let finalSize = CGSize(width: max(320, natural.width * scale), height: max(180, natural.height * scale))
+        window.setContentSize(finalSize)
+        window.center()
     }
 
     private func timeString(from time: CMTime) -> String {
@@ -1031,6 +1124,137 @@ final class FileDropView: NSView {
             return first
         }
         return nil
+    }
+}
+
+// MARK: - Audio Display View
+final class AudioDisplayView: NSView {
+    private let artworkContainer = NSView()
+    private let artworkImageView = NSImageView()
+    private let symbolPlaceholderView = NSView()
+    private let titleLabel = NSTextField(labelWithString: "")
+    private let artistLabel = NSTextField(labelWithString: "")
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setupUI()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        setupUI()
+    }
+
+    private func setupUI() {
+        wantsLayer = true
+        layer?.backgroundColor = NSColor(red: 0.09, green: 0.10, blue: 0.12, alpha: 1.0).cgColor
+
+        let cardStack = NSStackView()
+        cardStack.orientation = .vertical
+        cardStack.alignment = .centerX
+        cardStack.spacing = 14
+        cardStack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(cardStack)
+
+        // Artwork container
+        artworkContainer.translatesAutoresizingMaskIntoConstraints = false
+        artworkContainer.wantsLayer = true
+        artworkContainer.layer?.cornerRadius = 14
+        artworkContainer.layer?.masksToBounds = true
+        artworkContainer.layer?.borderColor = NSColor(white: 1.0, alpha: 0.15).cgColor
+        artworkContainer.layer?.borderWidth = 1.0
+        artworkContainer.layer?.backgroundColor = NSColor(red: 0.14, green: 0.16, blue: 0.20, alpha: 1.0).cgColor
+
+        let shadow = NSShadow()
+        shadow.shadowColor = NSColor.black.withAlphaComponent(0.45)
+        shadow.shadowOffset = NSSize(width: 0, height: -4)
+        shadow.shadowBlurRadius = 12
+        artworkContainer.shadow = shadow
+
+        NSLayoutConstraint.activate([
+            artworkContainer.widthAnchor.constraint(equalToConstant: 140),
+            artworkContainer.heightAnchor.constraint(equalToConstant: 140)
+        ])
+
+        // Artwork image view
+        artworkImageView.imageScaling = .scaleProportionallyUpOrDown
+        artworkImageView.translatesAutoresizingMaskIntoConstraints = false
+        artworkContainer.addSubview(artworkImageView)
+        NSLayoutConstraint.activate([
+            artworkImageView.leadingAnchor.constraint(equalTo: artworkContainer.leadingAnchor),
+            artworkImageView.trailingAnchor.constraint(equalTo: artworkContainer.trailingAnchor),
+            artworkImageView.topAnchor.constraint(equalTo: artworkContainer.topAnchor),
+            artworkImageView.bottomAnchor.constraint(equalTo: artworkContainer.bottomAnchor)
+        ])
+
+        // Placeholder symbol view
+        symbolPlaceholderView.translatesAutoresizingMaskIntoConstraints = false
+        let symbolImageView = NSImageView()
+        symbolImageView.translatesAutoresizingMaskIntoConstraints = false
+        let config = NSImage.SymbolConfiguration(pointSize: 48, weight: .regular)
+        let symbolImage = NSImage(systemSymbolName: "music.note", accessibilityDescription: "Audio")?.withSymbolConfiguration(config)
+        symbolImageView.image = symbolImage
+        symbolImageView.contentTintColor = NSColor(white: 0.75, alpha: 1.0)
+        symbolPlaceholderView.addSubview(symbolImageView)
+        NSLayoutConstraint.activate([
+            symbolImageView.centerXAnchor.constraint(equalTo: symbolPlaceholderView.centerXAnchor),
+            symbolImageView.centerYAnchor.constraint(equalTo: symbolPlaceholderView.centerYAnchor)
+        ])
+        artworkContainer.addSubview(symbolPlaceholderView)
+        NSLayoutConstraint.activate([
+            symbolPlaceholderView.leadingAnchor.constraint(equalTo: artworkContainer.leadingAnchor),
+            symbolPlaceholderView.trailingAnchor.constraint(equalTo: artworkContainer.trailingAnchor),
+            symbolPlaceholderView.topAnchor.constraint(equalTo: artworkContainer.topAnchor),
+            symbolPlaceholderView.bottomAnchor.constraint(equalTo: artworkContainer.bottomAnchor)
+        ])
+
+        // Title label
+        titleLabel.textColor = .white
+        titleLabel.font = .systemFont(ofSize: 16, weight: .bold)
+        titleLabel.alignment = .center
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.maximumNumberOfLines = 1
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        // Artist / info label
+        artistLabel.textColor = NSColor(white: 0.65, alpha: 1.0)
+        artistLabel.font = .systemFont(ofSize: 13, weight: .medium)
+        artistLabel.alignment = .center
+        artistLabel.lineBreakMode = .byTruncatingTail
+        artistLabel.maximumNumberOfLines = 1
+        artistLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let textStack = NSStackView(views: [titleLabel, artistLabel])
+        textStack.orientation = .vertical
+        textStack.alignment = .centerX
+        textStack.spacing = 4
+        textStack.translatesAutoresizingMaskIntoConstraints = false
+
+        cardStack.addArrangedSubview(artworkContainer)
+        cardStack.addArrangedSubview(textStack)
+
+        NSLayoutConstraint.activate([
+            cardStack.centerXAnchor.constraint(equalTo: centerXAnchor),
+            cardStack.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -24),
+            cardStack.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 20),
+            cardStack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -20),
+            titleLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 460),
+            artistLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 460)
+        ])
+    }
+
+    func configure(title: String, artist: String, artwork: NSImage?) {
+        titleLabel.stringValue = title
+        artistLabel.stringValue = artist
+        if let artwork = artwork {
+            artworkImageView.image = artwork
+            artworkImageView.isHidden = false
+            symbolPlaceholderView.isHidden = true
+        } else {
+            artworkImageView.image = nil
+            artworkImageView.isHidden = true
+            symbolPlaceholderView.isHidden = false
+        }
     }
 }
 

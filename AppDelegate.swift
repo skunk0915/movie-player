@@ -1,6 +1,7 @@
 import Cocoa
 import AVKit
 import AVFoundation
+import UniformTypeIdentifiers
 
 class MovieWindowController: NSWindowController, NSWindowDelegate {
     convenience init(url: URL? = nil) {
@@ -24,6 +25,8 @@ class MovieWindowController: NSWindowController, NSWindowDelegate {
             playerViewController.open(url: url)
             win.isOpaque = false
             win.backgroundColor = NSColor.black.withAlphaComponent(0.0)
+            win.title = url.lastPathComponent
+            win.representedURL = url
         }
         
         win.makeKeyAndOrderFront(nil)
@@ -167,11 +170,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     
     @objc func openDocument(_ sender: Any?) {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.movie, .mpeg4Movie, .quickTimeMovie, .video]
+        panel.allowedContentTypes = [
+            .movie, .mpeg4Movie, .quickTimeMovie, .video,
+            .audio, .mp3, .wav, .aiff, .mpeg4Audio
+        ]
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
         panel.canChooseFiles = true
-        panel.title = "Open Movie"
+        panel.title = "Open Media"
         
         if panel.runModal() == .OK {
             for url in panel.urls {
